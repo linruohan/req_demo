@@ -1,10 +1,7 @@
 use crate::types::{CreatedTodo, Todo};
-use request::{RequestClient, RequestError};
+use request::{json, RequestClient, RequestError};
 use reqwest::Client;
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
-use serde_json;
-use std::str::FromStr;
-use std::time::Duration;
+use reqwest::header::HeaderMap;
 
 pub struct DemoTask {
     client: Client,
@@ -14,26 +11,15 @@ pub struct DemoTask {
 
 impl DemoTask {
     pub fn new() -> Self {
-        let mut headers = HeaderMap::new();
-        if let (Ok(header_name), Ok(header_value)) = (
-            HeaderName::from_str("User-Agent"),
-            HeaderValue::from_str("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:154.0) Gecko/20100101 Firefox/154.0"),
-        ) {
-            headers.insert(header_name, header_value);
-        }
         DemoTask {
-            client: Client::builder()
-                .timeout(Duration::from_secs(5))
-                .danger_accept_invalid_certs(true)
-                .build()
-                .unwrap(),
-            headers,
+            client: Self::build_client(),
+            headers: Self::build_default_headers(),
             base_url: "https://jsonplaceholder.typicode.com".to_string(),
         }
     }
 
     pub async fn get_todo(&self, id: u32) -> Result<Todo, RequestError> {
-        self.get(&format!("{}/todos/{}", self.base_url, id), None, None, None, None).await
+        self.get(&format!("{}/todos/{}", self.base_url, id), json!(null), json!(null), json!(null), json!(null)).await
     }
 
     pub async fn create_todo(&self, title: &str) -> Result<CreatedTodo, RequestError> {
@@ -42,7 +28,7 @@ impl DemoTask {
             "completed": false,
             "userId": 1,
         });
-        self.post(&format!("{}/todos", self.base_url), Some(&new_todo), None, None).await
+        self.post(&format!("{}/todos", self.base_url), new_todo, json!(null), json!(null)).await
     }
 }
 

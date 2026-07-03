@@ -1,9 +1,10 @@
 use crate::examples::*;
-use request::HttpClient;
+use crate::http_client::HttpClient;
 
 mod types;
 mod demo_task;
 mod examples;
+mod http_client;
 
 #[tokio::main]
 async fn main() {

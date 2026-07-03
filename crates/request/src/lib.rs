@@ -3,6 +3,6 @@
 pub mod client;
 pub mod error;
 
-pub use client::HttpClient;
 pub use client::RequestClient;
 pub use error::RequestError;
+pub use serde_json::json;

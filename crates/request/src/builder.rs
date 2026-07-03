@@ -9,17 +9,17 @@ use std::str::FromStr;
 pub struct RequestBuilder<'a> {
     client: &'a RequestClient,
     method: reqwest::Method,
-    path: String,
+    url: String,
     headers: HeaderMap,
     params: HashMap<String, String>,
 }
 
 impl<'a> RequestBuilder<'a> {
-    pub fn new(client: &'a RequestClient, method: reqwest::Method, path: &str, headers: HeaderMap) -> Self {
+    pub fn new(client: &'a RequestClient, method: reqwest::Method, url: &str, headers: HeaderMap) -> Self {
         RequestBuilder {
             client,
             method,
-            path: path.to_string(),
+            url: url.to_string(),
             headers,
             params: HashMap::new(),
         }
@@ -64,7 +64,7 @@ impl<'a> RequestBuilder<'a> {
         RequestBuilderJson {
             client: self.client,
             method: self.method,
-            path: self.path,
+            url: self.url,
             headers: self.headers,
             params: self.params,
             body,
@@ -75,16 +75,16 @@ impl<'a> RequestBuilder<'a> {
         RequestBuilderForm {
             client: self.client,
             method: self.method,
-            path: self.path,
+            url: self.url,
             headers: self.headers,
             params: self.params,
             body,
         }
     }
 
-    pub fn send<T: DeserializeOwned>(self) -> Result<T, RequestError> {
-        let url = self.client.build_url(&self.path);
-        let mut request = self.client.client.request(self.method, &url);
+    pub async fn send<T: DeserializeOwned>(self) -> Result<T, RequestError> {
+        let url = &self.url;
+        let mut request = self.client.client.request(self.method, url);
 
         request = request.headers(self.headers);
 
@@ -94,14 +94,15 @@ impl<'a> RequestBuilder<'a> {
 
         let response = request
             .send()
-            .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(&url).with_cause(&e.to_string()))?;
+            .await
+            .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(url).with_cause(&e.to_string()))?;
 
-        self.client.handle_response(response, &url)
+        self.client.handle_response(response, url).await
     }
 
-    pub fn send_text(self) -> Result<String, RequestError> {
-        let url = self.client.build_url(&self.path);
-        let mut request = self.client.client.request(self.method, &url);
+    pub async fn send_text(self) -> Result<String, RequestError> {
+        let url = &self.url;
+        let mut request = self.client.client.request(self.method, url);
 
         request = request.headers(self.headers);
 
@@ -111,16 +112,17 @@ impl<'a> RequestBuilder<'a> {
 
         let response = request
             .send()
-            .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(&url).with_cause(&e.to_string()))?;
+            .await
+            .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(url).with_cause(&e.to_string()))?;
 
-        self.client.handle_text_response(response, &url)
+        self.client.handle_text_response(response, url).await
     }
 }
 
 pub struct RequestBuilderJson<'a, B: Serialize> {
     client: &'a RequestClient,
     method: reqwest::Method,
-    path: String,
+    url: String,
     headers: HeaderMap,
     params: HashMap<String, String>,
     body: &'a B,
@@ -139,9 +141,9 @@ impl<'a, B: Serialize> RequestBuilderJson<'a, B> {
         self
     }
 
-    pub fn send<T: DeserializeOwned>(self) -> Result<T, RequestError> {
-        let url = self.client.build_url(&self.path);
-        let mut request = self.client.client.request(self.method, &url);
+    pub async fn send<T: DeserializeOwned>(self) -> Result<T, RequestError> {
+        let url = &self.url;
+        let mut request = self.client.client.request(self.method, url);
 
         request = request.headers(self.headers);
 
@@ -153,14 +155,15 @@ impl<'a, B: Serialize> RequestBuilderJson<'a, B> {
 
         let response = request
             .send()
-            .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(&url).with_cause(&e.to_string()))?;
+            .await
+            .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(url).with_cause(&e.to_string()))?;
 
-        self.client.handle_response(response, &url)
+        self.client.handle_response(response, url).await
     }
 
-    pub fn send_text(self) -> Result<String, RequestError> {
-        let url = self.client.build_url(&self.path);
-        let mut request = self.client.client.request(self.method, &url);
+    pub async fn send_text(self) -> Result<String, RequestError> {
+        let url = &self.url;
+        let mut request = self.client.client.request(self.method, url);
 
         request = request.headers(self.headers);
 
@@ -172,16 +175,17 @@ impl<'a, B: Serialize> RequestBuilderJson<'a, B> {
 
         let response = request
             .send()
-            .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(&url).with_cause(&e.to_string()))?;
+            .await
+            .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(url).with_cause(&e.to_string()))?;
 
-        self.client.handle_text_response(response, &url)
+        self.client.handle_text_response(response, url).await
     }
 }
 
 pub struct RequestBuilderForm<'a> {
     client: &'a RequestClient,
     method: reqwest::Method,
-    path: String,
+    url: String,
     headers: HeaderMap,
     params: HashMap<String, String>,
     body: HashMap<String, String>,
@@ -200,9 +204,9 @@ impl<'a> RequestBuilderForm<'a> {
         self
     }
 
-    pub fn send<T: DeserializeOwned>(self) -> Result<T, RequestError> {
-        let url = self.client.build_url(&self.path);
-        let mut request = self.client.client.request(self.method, &url);
+    pub async fn send<T: DeserializeOwned>(self) -> Result<T, RequestError> {
+        let url = &self.url;
+        let mut request = self.client.client.request(self.method, url);
 
         request = request.headers(self.headers);
 
@@ -214,14 +218,15 @@ impl<'a> RequestBuilderForm<'a> {
 
         let response = request
             .send()
-            .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(&url).with_cause(&e.to_string()))?;
+            .await
+            .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(url).with_cause(&e.to_string()))?;
 
-        self.client.handle_response(response, &url)
+        self.client.handle_response(response, url).await
     }
 
-    pub fn send_text(self) -> Result<String, RequestError> {
-        let url = self.client.build_url(&self.path);
-        let mut request = self.client.client.request(self.method, &url);
+    pub async fn send_text(self) -> Result<String, RequestError> {
+        let url = &self.url;
+        let mut request = self.client.client.request(self.method, url);
 
         request = request.headers(self.headers);
 
@@ -233,8 +238,9 @@ impl<'a> RequestBuilderForm<'a> {
 
         let response = request
             .send()
-            .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(&url).with_cause(&e.to_string()))?;
+            .await
+            .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(url).with_cause(&e.to_string()))?;
 
-        self.client.handle_text_response(response, &url)
+        self.client.handle_text_response(response, url).await
     }
 }

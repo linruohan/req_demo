@@ -79,6 +79,7 @@ name = "demo"
 version = "0.1.0"
 dependencies = [
  "request",
+ "reqwest",
  "serde",
  "serde_json",
  "tokio",

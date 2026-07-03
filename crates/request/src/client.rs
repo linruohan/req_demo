@@ -1,9 +1,12 @@
 use crate::error::RequestError;
 use reqwest::Client;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, COOKIE};
+use reqwest::multipart;
 use serde::de::DeserializeOwned;
-use serde::Serialize;
+use serde_json;
 use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -12,154 +15,231 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub trait RequestClient {
     fn client(&self) -> &Client;
-    fn default_headers(&self) -> &HeaderMap;
-    fn cookies(&self) -> &HashMap<String, String>;
+    fn headers(&self) -> &HeaderMap;
 
-    fn build_headers(&self) -> HeaderMap {
-        let mut headers = self.default_headers().clone();
-        if !self.cookies().is_empty() {
-            let cookie_string: Vec<String> = self.cookies().iter().map(|(k, v)| format!("{}={}", k, v)).collect();
-            if let Ok(cookie_value) = HeaderValue::from_str(&cookie_string.join("; ")) {
-                headers.insert(COOKIE, cookie_value);
+    async fn get<T: DeserializeOwned>(
+        &self,
+        url: &str,
+        params: Option<&HashMap<&str, &str>>,
+        json: Option<&serde_json::Value>,
+        data: Option<&HashMap<String, String>>,
+        file_path: Option<&str>,
+    ) -> Result<T, RequestError> {
+        let mut request = self.client().get(url).headers(self.headers().clone());
+
+        if let Some(p) = params {
+            for (key, value) in p {
+                request = request.query(&[(*key, *value)]);
             }
         }
-        headers
-    }
 
-    async fn get<T: DeserializeOwned>(&self, url: &str) -> Result<T, RequestError> {
-        let response = self.client().get(url)
-            .headers(self.build_headers())
-            .send()
-            .await
-            .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(url).with_cause(&e.to_string()))?;
-        Self::handle_response(response, url).await
-    }
-
-    async fn get_with_params<T: DeserializeOwned>(&self, url: &str, params: &HashMap<&str, &str>) -> Result<T, RequestError> {
-        let mut request = self.client().get(url).headers(self.build_headers());
-        for (key, value) in params {
-            request = request.query(&[(*key, *value)]);
+        if let Some(j) = json {
+            request = request.json(j);
         }
+
+        if let Some(d) = data {
+            request = request.form(d);
+        }
+
+        if let Some(path) = file_path {
+            let file_name = Path::new(path).file_name().unwrap_or_default().to_string_lossy().to_string();
+            let file_content = fs::read(path).map_err(|e| {
+                RequestError::new(format!("Failed to read file: {}", e))
+                    .with_url(url)
+            })?;
+            let file_part = multipart::Part::bytes(file_content).file_name(file_name);
+            let form = multipart::Form::new().part("file", file_part);
+            request = request.multipart(form);
+        }
+
         let response = request.send().await
             .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(url).with_cause(&e.to_string()))?;
         Self::handle_response(response, url).await
     }
 
-    async fn get_text(&self, url: &str) -> Result<String, RequestError> {
-        let response = self.client().get(url)
-            .headers(self.build_headers())
-            .send()
-            .await
-            .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(url).with_cause(&e.to_string()))?;
-        Self::handle_text_response(response, url).await
-    }
+    async fn get_text(
+        &self,
+        url: &str,
+        params: Option<&HashMap<&str, &str>>,
+        json: Option<&serde_json::Value>,
+        data: Option<&HashMap<String, String>>,
+        file_path: Option<&str>,
+    ) -> Result<String, RequestError> {
+        let mut request = self.client().get(url).headers(self.headers().clone());
 
-    async fn get_text_with_params(&self, url: &str, params: &HashMap<&str, &str>) -> Result<String, RequestError> {
-        let mut request = self.client().get(url).headers(self.build_headers());
-        for (key, value) in params {
-            request = request.query(&[(*key, *value)]);
+        if let Some(p) = params {
+            for (key, value) in p {
+                request = request.query(&[(*key, *value)]);
+            }
         }
+
+        if let Some(j) = json {
+            request = request.json(j);
+        }
+
+        if let Some(d) = data {
+            request = request.form(d);
+        }
+
+        if let Some(path) = file_path {
+            let file_name = Path::new(path).file_name().unwrap_or_default().to_string_lossy().to_string();
+            let file_content = fs::read(path).map_err(|e| {
+                RequestError::new(format!("Failed to read file: {}", e))
+                    .with_url(url)
+            })?;
+            let file_part = multipart::Part::bytes(file_content).file_name(file_name);
+            let form = multipart::Form::new().part("file", file_part);
+            request = request.multipart(form);
+        }
+
         let response = request.send().await
             .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(url).with_cause(&e.to_string()))?;
         Self::handle_text_response(response, url).await
     }
 
-    async fn post<T: DeserializeOwned>(&self, url: &str, json: &impl Serialize) -> Result<T, RequestError> {
-        let response = self.client().post(url)
-            .headers(self.build_headers())
-            .json(json)
-            .send()
-            .await
+    async fn post<T: DeserializeOwned>(
+        &self,
+        url: &str,
+        json: Option<&serde_json::Value>,
+        data: Option<&HashMap<String, String>>,
+        file_path: Option<&str>,
+    ) -> Result<T, RequestError> {
+        let mut request = self.client().post(url).headers(self.headers().clone());
+        request = self.apply_request_body(request, json, data, file_path, url).await?;
+
+        let response = request.send().await
             .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(url).with_cause(&e.to_string()))?;
         Self::handle_response(response, url).await
     }
 
-    async fn post_with_data<T: DeserializeOwned>(&self, url: &str, data: &HashMap<String, String>) -> Result<T, RequestError> {
-        let response = self.client().post(url)
-            .headers(self.build_headers())
-            .form(data)
-            .send()
-            .await
+    async fn post_text(
+        &self,
+        url: &str,
+        json: Option<&serde_json::Value>,
+        data: Option<&HashMap<String, String>>,
+        file_path: Option<&str>,
+    ) -> Result<String, RequestError> {
+        let mut request = self.client().post(url).headers(self.headers().clone());
+        request = self.apply_request_body(request, json, data, file_path, url).await?;
+
+        let response = request.send().await
+            .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(url).with_cause(&e.to_string()))?;
+        Self::handle_text_response(response, url).await
+    }
+
+    async fn put<T: DeserializeOwned>(
+        &self,
+        url: &str,
+        json: Option<&serde_json::Value>,
+        data: Option<&HashMap<String, String>>,
+        file_path: Option<&str>,
+    ) -> Result<T, RequestError> {
+        let mut request = self.client().put(url).headers(self.headers().clone());
+        request = self.apply_request_body(request, json, data, file_path, url).await?;
+
+        let response = request.send().await
             .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(url).with_cause(&e.to_string()))?;
         Self::handle_response(response, url).await
     }
 
-    async fn post_text(&self, url: &str, json: &impl Serialize) -> Result<String, RequestError> {
-        let response = self.client().post(url)
-            .headers(self.build_headers())
-            .json(json)
-            .send()
-            .await
+    async fn put_text(
+        &self,
+        url: &str,
+        json: Option<&serde_json::Value>,
+        data: Option<&HashMap<String, String>>,
+        file_path: Option<&str>,
+    ) -> Result<String, RequestError> {
+        let mut request = self.client().put(url).headers(self.headers().clone());
+        request = self.apply_request_body(request, json, data, file_path, url).await?;
+
+        let response = request.send().await
             .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(url).with_cause(&e.to_string()))?;
         Self::handle_text_response(response, url).await
     }
 
-    async fn post_text_with_data(&self, url: &str, data: &HashMap<String, String>) -> Result<String, RequestError> {
-        let response = self.client().post(url)
-            .headers(self.build_headers())
-            .form(data)
-            .send()
-            .await
-            .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(url).with_cause(&e.to_string()))?;
-        Self::handle_text_response(response, url).await
-    }
+    async fn delete<T: DeserializeOwned>(
+        &self,
+        url: &str,
+        json: Option<&serde_json::Value>,
+        data: Option<&HashMap<String, String>>,
+        file_path: Option<&str>,
+    ) -> Result<T, RequestError> {
+        let mut request = self.client().delete(url).headers(self.headers().clone());
+        request = self.apply_request_body(request, json, data, file_path, url).await?;
 
-    async fn put<T: DeserializeOwned>(&self, url: &str, json: &impl Serialize) -> Result<T, RequestError> {
-        let response = self.client().put(url)
-            .headers(self.build_headers())
-            .json(json)
-            .send()
-            .await
+        let response = request.send().await
             .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(url).with_cause(&e.to_string()))?;
         Self::handle_response(response, url).await
     }
 
-    async fn put_text(&self, url: &str, json: &impl Serialize) -> Result<String, RequestError> {
-        let response = self.client().put(url)
-            .headers(self.build_headers())
-            .json(json)
-            .send()
-            .await
+    async fn delete_text(
+        &self,
+        url: &str,
+        json: Option<&serde_json::Value>,
+        data: Option<&HashMap<String, String>>,
+        file_path: Option<&str>,
+    ) -> Result<String, RequestError> {
+        let mut request = self.client().delete(url).headers(self.headers().clone());
+        request = self.apply_request_body(request, json, data, file_path, url).await?;
+
+        let response = request.send().await
             .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(url).with_cause(&e.to_string()))?;
         Self::handle_text_response(response, url).await
     }
 
-    async fn delete<T: DeserializeOwned>(&self, url: &str) -> Result<T, RequestError> {
-        let response = self.client().delete(url)
-            .headers(self.build_headers())
-            .send()
-            .await
+    async fn patch<T: DeserializeOwned>(
+        &self,
+        url: &str,
+        json: Option<&serde_json::Value>,
+        data: Option<&HashMap<String, String>>,
+        file_path: Option<&str>,
+    ) -> Result<T, RequestError> {
+        let mut request = self.client().patch(url).headers(self.headers().clone());
+        request = self.apply_request_body(request, json, data, file_path, url).await?;
+
+        let response = request.send().await
             .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(url).with_cause(&e.to_string()))?;
         Self::handle_response(response, url).await
     }
 
-    async fn delete_text(&self, url: &str) -> Result<String, RequestError> {
-        let response = self.client().delete(url)
-            .headers(self.build_headers())
-            .send()
-            .await
+    async fn patch_text(
+        &self,
+        url: &str,
+        json: Option<&serde_json::Value>,
+        data: Option<&HashMap<String, String>>,
+        file_path: Option<&str>,
+    ) -> Result<String, RequestError> {
+        let mut request = self.client().patch(url).headers(self.headers().clone());
+        request = self.apply_request_body(request, json, data, file_path, url).await?;
+
+        let response = request.send().await
             .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(url).with_cause(&e.to_string()))?;
         Self::handle_text_response(response, url).await
     }
 
-    async fn patch<T: DeserializeOwned>(&self, url: &str, json: &impl Serialize) -> Result<T, RequestError> {
-        let response = self.client().patch(url)
-            .headers(self.build_headers())
-            .json(json)
-            .send()
-            .await
-            .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(url).with_cause(&e.to_string()))?;
-        Self::handle_response(response, url).await
-    }
-
-    async fn patch_text(&self, url: &str, json: &impl Serialize) -> Result<String, RequestError> {
-        let response = self.client().patch(url)
-            .headers(self.build_headers())
-            .json(json)
-            .send()
-            .await
-            .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(url).with_cause(&e.to_string()))?;
-        Self::handle_text_response(response, url).await
+    async fn apply_request_body<'a>(
+        &self,
+        mut request: reqwest::RequestBuilder,
+        json: Option<&'a serde_json::Value>,
+        data: Option<&'a HashMap<String, String>>,
+        file_path: Option<&'a str>,
+        url: &str,
+    ) -> Result<reqwest::RequestBuilder, RequestError> {
+        if let Some(j) = json {
+            request = request.json(j);
+        } else if let Some(d) = data {
+            request = request.form(d);
+        } else if let Some(path) = file_path {
+            let file_name = Path::new(path).file_name().unwrap_or_default().to_string_lossy().to_string();
+            let file_content = fs::read(path).map_err(|e| {
+                RequestError::new(format!("Failed to read file: {}", e))
+                    .with_url(url)
+            })?;
+            let file_part = multipart::Part::bytes(file_content).file_name(file_name);
+            let form = multipart::Form::new().part("file", file_part);
+            request = request.multipart(form);
+        }
+        Ok(request)
     }
 
     async fn handle_response<T: DeserializeOwned>(
@@ -179,10 +259,16 @@ pub trait RequestClient {
             );
         }
 
-        response
-            .json()
-            .await
-            .map_err(|e| RequestError::new(format!("Failed to parse JSON response")).with_url(url).with_cause(&e.to_string()))
+        let body = response.text().await.map_err(|e| {
+            RequestError::new(format!("Failed to read response body")).with_url(url).with_cause(&e.to_string())
+        })?;
+
+        serde_json::from_str(&body).map_err(|e| {
+            RequestError::new(format!("Failed to parse JSON response"))
+                .with_url(url)
+                .with_cause(&e.to_string())
+                .with_response_text(&body)
+        })
     }
 
     async fn handle_text_response(
@@ -211,8 +297,7 @@ pub trait RequestClient {
 
 pub struct HttpClient {
     client: Client,
-    default_headers: HeaderMap,
-    cookies: HashMap<String, String>,
+    headers: HeaderMap,
 }
 
 impl Default for HttpClient {
@@ -227,8 +312,7 @@ impl Default for HttpClient {
                 .danger_accept_invalid_certs(true)
                 .build()
                 .unwrap(),
-            default_headers: headers,
-            cookies: HashMap::new(),
+            headers,
         }
     }
 }
@@ -249,22 +333,25 @@ impl HttpClient {
 
     pub fn header(mut self, key: &str, value: &str) -> Self {
         if let (Ok(header_name), Ok(header_value)) = (HeaderName::from_str(key), HeaderValue::from_str(value)) {
-            self.default_headers.insert(header_name, header_value);
+            self.headers.insert(header_name, header_value);
         }
         self
     }
 
     pub fn cookie(mut self, name: &str, value: &str) -> Self {
-        self.cookies.insert(name.to_string(), value.to_string());
+        let existing_cookie = self.headers.get(COOKIE).map(|v| v.to_str().unwrap_or(""));
+        let new_cookie = match existing_cookie {
+            Some("") | None => format!("{}={}", name, value),
+            Some(cookie) => format!("{}; {}={}", cookie, name, value),
+        };
+        if let Ok(cookie_value) = HeaderValue::from_str(&new_cookie) {
+            self.headers.insert(COOKIE, cookie_value);
+        }
         self
     }
 
-    pub fn default_headers_mut(&mut self) -> &mut HeaderMap {
-        &mut self.default_headers
-    }
-
-    pub fn cookies_mut(&mut self) -> &mut HashMap<String, String> {
-        &mut self.cookies
+    pub fn headers_mut(&mut self) -> &mut HeaderMap {
+        &mut self.headers
     }
 }
 
@@ -273,11 +360,7 @@ impl RequestClient for HttpClient {
         &self.client
     }
 
-    fn default_headers(&self) -> &HeaderMap {
-        &self.default_headers
-    }
-
-    fn cookies(&self) -> &HashMap<String, String> {
-        &self.cookies
+    fn headers(&self) -> &HeaderMap {
+        &self.headers
     }
 }

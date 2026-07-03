@@ -1,15 +1,14 @@
-use crate::types::{CreatedTodo, NewTodo, Todo};
+use crate::types::{CreatedTodo, Todo};
 use request::{RequestClient, RequestError};
 use reqwest::Client;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
-use std::collections::HashMap;
+use serde_json;
 use std::str::FromStr;
 use std::time::Duration;
 
 pub struct DemoTask {
     client: Client,
-    default_headers: HeaderMap,
-    cookies: HashMap<String, String>,
+    headers: HeaderMap,
     base_url: String,
 }
 
@@ -28,42 +27,22 @@ impl DemoTask {
                 .danger_accept_invalid_certs(true)
                 .build()
                 .unwrap(),
-            default_headers: headers,
-            cookies: HashMap::new(),
+            headers,
             base_url: "https://jsonplaceholder.typicode.com".to_string(),
         }
     }
 
     pub async fn get_todo(&self, id: u32) -> Result<Todo, RequestError> {
-        self.get(&format!("{}/todos/{}", self.base_url, id)).await
-    }
-
-    pub async fn get_todos(&self, limit: u32) -> Result<Vec<Todo>, RequestError> {
-        let limit_str = limit.to_string();
-        let mut params = HashMap::new();
-        params.insert("_limit", &limit_str as &str);
-        self.get_with_params(&format!("{}/todos", self.base_url), &params).await
+        self.get(&format!("{}/todos/{}", self.base_url, id), None, None, None, None).await
     }
 
     pub async fn create_todo(&self, title: &str) -> Result<CreatedTodo, RequestError> {
-        let new_todo = NewTodo {
-            title: title.to_string(),
-            completed: false,
-            user_id: 1,
-        };
-        self.post(&format!("{}/todos", self.base_url), &new_todo).await
-    }
-
-    pub async fn update_todo(&self, id: u32, title: &str, completed: bool) -> Result<Todo, RequestError> {
-        let update_data = serde_json::json!({
+        let new_todo = serde_json::json!({
             "title": title,
-            "completed": completed
+            "completed": false,
+            "userId": 1,
         });
-        self.put(&format!("{}/todos/{}", self.base_url, id), &update_data).await
-    }
-
-    pub async fn delete_todo(&self, id: u32) -> Result<String, RequestError> {
-        self.delete_text(&format!("{}/todos/{}", self.base_url, id)).await
+        self.post(&format!("{}/todos", self.base_url), Some(&new_todo), None, None).await
     }
 }
 
@@ -72,11 +51,7 @@ impl RequestClient for DemoTask {
         &self.client
     }
 
-    fn default_headers(&self) -> &HeaderMap {
-        &self.default_headers
-    }
-
-    fn cookies(&self) -> &HashMap<String, String> {
-        &self.cookies
+    fn headers(&self) -> &HeaderMap {
+        &self.headers
     }
 }

@@ -7,6 +7,7 @@ pub struct RequestError {
     pub status_code: Option<StatusCode>,
     pub url: Option<String>,
     pub cause: Option<String>,
+    pub response_text: Option<String>,
 }
 
 impl RequestError {
@@ -16,6 +17,7 @@ impl RequestError {
             status_code: None,
             url: None,
             cause: None,
+            response_text: None,
         }
     }
 
@@ -25,6 +27,7 @@ impl RequestError {
             status_code: Some(status_code),
             url: None,
             cause: None,
+            response_text: None,
         }
     }
 
@@ -35,6 +38,11 @@ impl RequestError {
 
     pub fn with_cause(mut self, cause: &str) -> Self {
         self.cause = Some(cause.to_string());
+        self
+    }
+
+    pub fn with_response_text(mut self, text: &str) -> Self {
+        self.response_text = Some(text.to_string());
         self
     }
 }
@@ -51,6 +59,9 @@ impl fmt::Display for RequestError {
         output.push_str(&format!("Error: {}", self.message));
         if let Some(cause) = &self.cause {
             output.push_str(&format!("\nCause: {}", cause));
+        }
+        if let Some(text) = &self.response_text {
+            output.push_str(&format!("\nResponse: {}", text));
         }
         write!(f, "{}", output)
     }

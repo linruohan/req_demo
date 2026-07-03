@@ -1,33 +1,67 @@
 use crate::error::RequestError;
-use reqwest::Client;
+use reqwest::Client as ReqwestClient;
 use reqwest::header::HeaderMap;
 use reqwest::multipart;
 use serde::de::DeserializeOwned;
 use serde_json;
 use std::fs;
 use std::path::Path;
+use std::str::FromStr;
 use std::time::Duration;
 
 const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:154.0) Gecko/20100101 Firefox/154.0";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 
-pub trait RequestClient {
-    fn client(&self) -> &Client;
+pub fn new_client() -> ReqwestClient {
+    ReqwestClient::builder()
+        .cookie_store(true)
+        .timeout(DEFAULT_TIMEOUT)
+        .danger_accept_invalid_certs(true)
+        .user_agent(DEFAULT_USER_AGENT)
+        .build()
+        .unwrap()
+}
+
+pub struct RequestClient {
+    client: ReqwestClient,
+    headers: HeaderMap,
+}
+
+impl Default for RequestClient {
+    fn default() -> Self {
+        RequestClient {
+            client: new_client(),
+            headers: HeaderMap::new(),
+        }
+    }
+}
+
+impl RequestClient {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn header(mut self, key: &str, value: &str) -> Self {
+        if let (Ok(header_name), Ok(header_value)) = (reqwest::header::HeaderName::from_str(key), reqwest::header::HeaderValue::from_str(value)) {
+            self.headers.insert(header_name, header_value);
+        }
+        self
+    }
+}
+
+impl Client for RequestClient {
+    fn client(&self) -> &ReqwestClient {
+        &self.client
+    }
+
+    fn headers(&self) -> &HeaderMap {
+        &self.headers
+    }
+}
+
+pub trait Client {
+    fn client(&self) -> &ReqwestClient;
     fn headers(&self) -> &HeaderMap;
-
-    fn build_client() -> Client {
-        Client::builder()
-            .cookie_store(true)
-            .timeout(DEFAULT_TIMEOUT)
-            .danger_accept_invalid_certs(true)
-            .user_agent(DEFAULT_USER_AGENT)
-            .build()
-            .unwrap()
-    }
-
-    fn build_default_headers() -> HeaderMap {
-        HeaderMap::new()
-    }
 
     async fn get<T: DeserializeOwned>(
         &self,
@@ -38,41 +72,8 @@ pub trait RequestClient {
         file_path: serde_json::Value,
     ) -> Result<T, RequestError> {
         let mut request = self.client().get(url).headers(self.headers().clone());
-
-        if let serde_json::Value::Object(obj) = params {
-            for (key, value) in obj {
-                if let serde_json::Value::String(val) = value {
-                    request = request.query(&[(key, val)]);
-                }
-            }
-        }
-
-        if !json.is_null() {
-            request = request.json(&json);
-        }
-
-        if let serde_json::Value::Object(obj) = data {
-            let mut form_data = std::collections::HashMap::new();
-            for (key, value) in obj {
-                let val_str = match value {
-                    serde_json::Value::String(s) => s,
-                    _ => value.to_string(),
-                };
-                form_data.insert(key, val_str.to_string());
-            }
-            request = request.form(&form_data);
-        }
-
-        if let serde_json::Value::String(path) = file_path {
-            let file_name = Path::new(&path).file_name().unwrap_or_default().to_string_lossy().to_string();
-            let file_content = fs::read(&path).map_err(|e| {
-                RequestError::new(format!("Failed to read file: {}", e))
-                    .url(url)
-            })?;
-            let file_part = multipart::Part::bytes(file_content).file_name(file_name);
-            let form = multipart::Form::new().part("file", file_part);
-            request = request.multipart(form);
-        }
+        request = self.apply_query_params(request, params);
+        request = self.apply_request_body(request, json, data, file_path, url).await?;
 
         let response = request.send().await
             .map_err(|e| RequestError::new(format!("Failed to send request")).url(url).cause(&e.to_string()))?;
@@ -88,45 +89,25 @@ pub trait RequestClient {
         file_path: serde_json::Value,
     ) -> Result<String, RequestError> {
         let mut request = self.client().get(url).headers(self.headers().clone());
+        request = self.apply_query_params(request, params);
+        request = self.apply_request_body(request, json, data, file_path, url).await?;
 
+        let response = request.send().await
+            .map_err(|e| RequestError::new(format!("Failed to send request")).url(url).cause(&e.to_string()))?;
+        Self::handle_text_response(response, url).await
+    }
+
+    fn apply_query_params(&self, mut request: reqwest::RequestBuilder, params: serde_json::Value) -> reqwest::RequestBuilder {
         if let serde_json::Value::Object(obj) = params {
-            for (key, value) in obj {
-                if let serde_json::Value::String(val) = value {
-                    request = request.query(&[(key, val)]);
-                }
-            }
-        }
-
-        if !json.is_null() {
-            request = request.json(&json);
-        }
-
-        if let serde_json::Value::Object(obj) = data {
-            let mut form_data = std::collections::HashMap::new();
             for (key, value) in obj {
                 let val_str = match value {
                     serde_json::Value::String(s) => s,
                     _ => value.to_string(),
                 };
-                form_data.insert(key, val_str.to_string());
+                request = request.query(&[(key, val_str)]);
             }
-            request = request.form(&form_data);
         }
-
-        if let serde_json::Value::String(path) = file_path {
-            let file_name = Path::new(&path).file_name().unwrap_or_default().to_string_lossy().to_string();
-            let file_content = fs::read(&path).map_err(|e| {
-                RequestError::new(format!("Failed to read file: {}", e))
-                    .url(url)
-            })?;
-            let file_part = multipart::Part::bytes(file_content).file_name(file_name);
-            let form = multipart::Form::new().part("file", file_part);
-            request = request.multipart(form);
-        }
-
-        let response = request.send().await
-            .map_err(|e| RequestError::new(format!("Failed to send request")).url(url).cause(&e.to_string()))?;
-        Self::handle_text_response(response, url).await
+        request
     }
 
     async fn post<T: DeserializeOwned>(

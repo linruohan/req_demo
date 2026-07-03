@@ -1,10 +1,10 @@
 use crate::types::{CreatedTodo, Todo};
-use request::{json, RequestClient, RequestError};
-use reqwest::Client;
+use request::{Client, json, new_client, RequestError};
+use reqwest::Client as ReqwestClient;
 use reqwest::header::HeaderMap;
 
 pub struct DemoTask {
-    client: Client,
+    client: ReqwestClient,
     headers: HeaderMap,
     base_url: String,
 }
@@ -12,8 +12,8 @@ pub struct DemoTask {
 impl DemoTask {
     pub fn new() -> Self {
         DemoTask {
-            client: Self::build_client(),
-            headers: Self::build_default_headers(),
+            client: new_client(),
+            headers: HeaderMap::new(),
             base_url: "https://jsonplaceholder.typicode.com".to_string(),
         }
     }
@@ -23,7 +23,7 @@ impl DemoTask {
     }
 
     pub async fn create_todo(&self, title: &str) -> Result<CreatedTodo, RequestError> {
-        let new_todo = serde_json::json!({
+        let new_todo = json!({
             "title": title,
             "completed": false,
             "userId": 1,
@@ -32,8 +32,8 @@ impl DemoTask {
     }
 }
 
-impl RequestClient for DemoTask {
-    fn client(&self) -> &Client {
+impl Client for DemoTask {
+    fn client(&self) -> &ReqwestClient {
         &self.client
     }
 

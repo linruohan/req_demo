@@ -1,11 +1,10 @@
 use crate::demo_task::DemoTask;
-use crate::http_client::HttpClient;
 use crate::types::Todo;
-use request::{json, RequestClient};
+use request::{Client, json, RequestClient};
 use serde_json::Value;
 
-pub async fn example_get_with_params(client: &HttpClient) {
-    println!("📡 示例1: 使用 HttpClient 发送 GET 请求（带 params）");
+pub async fn example_get_with_params(client: &RequestClient) {
+    println!("📡 示例1: 使用 RequestClient 发送 GET 请求（带 params）");
     match client.get::<Vec<Todo>>("https://jsonplaceholder.typicode.com/todos", json!({ "_limit": "5" }), json!(null), json!(null), json!(null)).await {
         Ok(todos) => {
             println!("✅ 成功！获取到 {} 条Todo:", todos.len());
@@ -18,8 +17,8 @@ pub async fn example_get_with_params(client: &HttpClient) {
     println!();
 }
 
-pub async fn example_post_with_json(client: &HttpClient) {
-    println!("📡 示例2: 使用 HttpClient 发送 POST 请求（带 json）");
+pub async fn example_post_with_json(client: &RequestClient) {
+    println!("📡 示例2: 使用 RequestClient 发送 POST 请求（带 json）");
     let new_todo = json!({
         "title": "学习 Rust 编程",
         "completed": false,
@@ -35,9 +34,9 @@ pub async fn example_post_with_json(client: &HttpClient) {
     println!();
 }
 
-pub async fn example_post_with_form(client: &HttpClient) {
-    println!("📡 示例3: 使用 HttpClient 发送 POST 请求（带 form data）");
-    let form_data = serde_json::json!({
+pub async fn example_post_with_form(client: &RequestClient) {
+    println!("📡 示例3: 使用 RequestClient 发送 POST 请求（带 form data）");
+    let form_data = json!({
         "name": "张三",
         "email": "zhangsan@example.com",
     });
@@ -51,9 +50,9 @@ pub async fn example_post_with_form(client: &HttpClient) {
     println!();
 }
 
-pub async fn example_dynamic_headers(_client: &HttpClient) {
+pub async fn example_dynamic_headers() {
     println!("📡 示例4: 请求时动态修改 headers");
-    let client_with_header = HttpClient::new().header("X-Custom-Header", "test-value");
+    let client_with_header = RequestClient::default().header("X-Custom-Header", "test-value");
     match client_with_header.get_text("https://httpbin.org/headers", json!(null), json!(null), json!(null), json!(null)).await {
         Ok(response) => {
             println!("✅ 成功！响应内容:");
@@ -65,7 +64,7 @@ pub async fn example_dynamic_headers(_client: &HttpClient) {
 }
 
 pub async fn example_demo_task() {
-    println!("📡 示例5: 使用 DemoTask（实现 RequestClient trait）");
+    println!("📡 示例5: 使用 DemoTask（实现 Client trait）");
     let demo_task = DemoTask::new();
 
     match demo_task.get_todo(1).await {
@@ -87,7 +86,7 @@ pub async fn example_demo_task() {
     println!();
 }
 
-pub async fn example_error_handling(client: &HttpClient) {
+pub async fn example_error_handling(client: &RequestClient) {
     println!("📡 示例6: 演示错误信息（请求不存在的资源）");
     match client.get::<Todo>("https://jsonplaceholder.typicode.com/todos/99999", json!(null), json!(null), json!(null), json!(null)).await {
         Ok(_) => println!("✅ 请求成功（预期会失败）"),

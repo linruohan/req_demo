@@ -1,14 +1,14 @@
-use crate::builder::RequestBuilder;
 use crate::error::RequestError;
 use reqwest::Client;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, COOKIE};
 use serde::de::DeserializeOwned;
+use serde::Serialize;
 use std::collections::HashMap;
 use std::str::FromStr;
 use std::time::Duration;
 
 pub struct RequestClient {
-    pub(crate) client: Client,
+    client: Client,
     default_headers: HeaderMap,
     cookies: HashMap<String, String>,
 }
@@ -23,7 +23,11 @@ impl Default for RequestClient {
             headers.insert(header_name, header_value);
         }
         RequestClient {
-            client: Client::builder().timeout(DEFAULT_TIMEOUT).danger_accept_invalid_certs(true).build().unwrap(),
+            client: Client::builder()
+                .timeout(DEFAULT_TIMEOUT)
+                .danger_accept_invalid_certs(true)
+                .build()
+                .unwrap(),
             default_headers: headers,
             cookies: HashMap::new(),
         }
@@ -36,8 +40,28 @@ impl RequestClient {
     }
 
     pub fn timeout(mut self, duration: Duration) -> Self {
-        self.client = Client::builder().timeout(duration).danger_accept_invalid_certs(true).build().unwrap();
+        self.client = Client::builder()
+            .timeout(duration)
+            .danger_accept_invalid_certs(true)
+            .build()
+            .unwrap();
         self
+    }
+
+    pub fn default_headers(&self) -> &HeaderMap {
+        &self.default_headers
+    }
+
+    pub fn default_headers_mut(&mut self) -> &mut HeaderMap {
+        &mut self.default_headers
+    }
+
+    pub fn cookies(&self) -> &HashMap<String, String> {
+        &self.cookies
+    }
+
+    pub fn cookies_mut(&mut self) -> &mut HashMap<String, String> {
+        &mut self.cookies
     }
 
     pub fn header(mut self, key: &str, value: &str) -> Self {
@@ -47,49 +71,8 @@ impl RequestClient {
         self
     }
 
-    pub fn headers(mut self, headers: &HashMap<&str, &str>) -> Self {
-        for (key, value) in headers {
-            if let (Ok(header_name), Ok(header_value)) = (HeaderName::from_str(*key), HeaderValue::from_str(value)) {
-                self.default_headers.insert(header_name, header_value);
-            }
-        }
-        self
-    }
-
-    pub fn insert_header(&mut self, key: &str, value: &str) -> bool {
-        if let (Ok(header_name), Ok(header_value)) = (HeaderName::from_str(key), HeaderValue::from_str(value)) {
-            self.default_headers.insert(header_name, header_value);
-            true
-        } else {
-            false
-        }
-    }
-
-    pub fn remove_header(&mut self, key: &str) -> Option<HeaderValue> {
-        HeaderName::from_str(key).ok().and_then(|name| self.default_headers.remove(&name))
-    }
-
-    pub fn update_header(&mut self, key: &str, value: &str) -> bool {
-        self.insert_header(key, value)
-    }
-
-    pub fn get_header(&self, key: &str) -> Option<&HeaderValue> {
-        HeaderName::from_str(key).ok().and_then(|name| self.default_headers.get(&name))
-    }
-
-    pub fn contains_header(&self, key: &str) -> bool {
-        HeaderName::from_str(key).ok().map(|name| self.default_headers.contains_key(&name)).unwrap_or(false)
-    }
-
     pub fn cookie(mut self, name: &str, value: &str) -> Self {
         self.cookies.insert(name.to_string(), value.to_string());
-        self
-    }
-
-    pub fn cookies(mut self, cookies: &HashMap<&str, &str>) -> Self {
-        for (key, value) in cookies {
-            self.cookies.insert(key.to_string(), value.to_string());
-        }
         self
     }
 
@@ -104,31 +87,143 @@ impl RequestClient {
         headers
     }
 
-    fn create_request_builder(&self, method: reqwest::Method, url: &str) -> RequestBuilder<'_> {
-        RequestBuilder::new(self, method, url, self.build_headers())
+    pub async fn get<T: DeserializeOwned>(&self, url: &str) -> Result<T, RequestError> {
+        let response = self.client.get(url)
+            .headers(self.build_headers())
+            .send()
+            .await
+            .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(url).with_cause(&e.to_string()))?;
+        self.handle_response(response, url).await
     }
 
-    pub fn get(&self, url: &str) -> RequestBuilder<'_> {
-        self.create_request_builder(reqwest::Method::GET, url)
+    pub async fn get_with_params<T: DeserializeOwned>(&self, url: &str, params: &HashMap<&str, &str>) -> Result<T, RequestError> {
+        let mut request = self.client.get(url).headers(self.build_headers());
+        for (key, value) in params {
+            request = request.query(&[(*key, *value)]);
+        }
+        let response = request.send().await
+            .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(url).with_cause(&e.to_string()))?;
+        self.handle_response(response, url).await
     }
 
-    pub fn post(&self, url: &str) -> RequestBuilder<'_> {
-        self.create_request_builder(reqwest::Method::POST, url)
+    pub async fn get_text(&self, url: &str) -> Result<String, RequestError> {
+        let response = self.client.get(url)
+            .headers(self.build_headers())
+            .send()
+            .await
+            .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(url).with_cause(&e.to_string()))?;
+        self.handle_text_response(response, url).await
     }
 
-    pub fn put(&self, url: &str) -> RequestBuilder<'_> {
-        self.create_request_builder(reqwest::Method::PUT, url)
+    pub async fn get_text_with_params(&self, url: &str, params: &HashMap<&str, &str>) -> Result<String, RequestError> {
+        let mut request = self.client.get(url).headers(self.build_headers());
+        for (key, value) in params {
+            request = request.query(&[(*key, *value)]);
+        }
+        let response = request.send().await
+            .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(url).with_cause(&e.to_string()))?;
+        self.handle_text_response(response, url).await
     }
 
-    pub fn delete(&self, url: &str) -> RequestBuilder<'_> {
-        self.create_request_builder(reqwest::Method::DELETE, url)
+    pub async fn post<T: DeserializeOwned>(&self, url: &str, json: &impl Serialize) -> Result<T, RequestError> {
+        let response = self.client.post(url)
+            .headers(self.build_headers())
+            .json(json)
+            .send()
+            .await
+            .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(url).with_cause(&e.to_string()))?;
+        self.handle_response(response, url).await
     }
 
-    pub fn patch(&self, url: &str) -> RequestBuilder<'_> {
-        self.create_request_builder(reqwest::Method::PATCH, url)
+    pub async fn post_with_data<T: DeserializeOwned>(&self, url: &str, data: &HashMap<String, String>) -> Result<T, RequestError> {
+        let response = self.client.post(url)
+            .headers(self.build_headers())
+            .form(data)
+            .send()
+            .await
+            .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(url).with_cause(&e.to_string()))?;
+        self.handle_response(response, url).await
     }
 
-    pub(crate) async fn handle_response<T: DeserializeOwned>(
+    pub async fn post_text(&self, url: &str, json: &impl Serialize) -> Result<String, RequestError> {
+        let response = self.client.post(url)
+            .headers(self.build_headers())
+            .json(json)
+            .send()
+            .await
+            .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(url).with_cause(&e.to_string()))?;
+        self.handle_text_response(response, url).await
+    }
+
+    pub async fn post_text_with_data(&self, url: &str, data: &HashMap<String, String>) -> Result<String, RequestError> {
+        let response = self.client.post(url)
+            .headers(self.build_headers())
+            .form(data)
+            .send()
+            .await
+            .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(url).with_cause(&e.to_string()))?;
+        self.handle_text_response(response, url).await
+    }
+
+    pub async fn put<T: DeserializeOwned>(&self, url: &str, json: &impl Serialize) -> Result<T, RequestError> {
+        let response = self.client.put(url)
+            .headers(self.build_headers())
+            .json(json)
+            .send()
+            .await
+            .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(url).with_cause(&e.to_string()))?;
+        self.handle_response(response, url).await
+    }
+
+    pub async fn put_text(&self, url: &str, json: &impl Serialize) -> Result<String, RequestError> {
+        let response = self.client.put(url)
+            .headers(self.build_headers())
+            .json(json)
+            .send()
+            .await
+            .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(url).with_cause(&e.to_string()))?;
+        self.handle_text_response(response, url).await
+    }
+
+    pub async fn delete<T: DeserializeOwned>(&self, url: &str) -> Result<T, RequestError> {
+        let response = self.client.delete(url)
+            .headers(self.build_headers())
+            .send()
+            .await
+            .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(url).with_cause(&e.to_string()))?;
+        self.handle_response(response, url).await
+    }
+
+    pub async fn delete_text(&self, url: &str) -> Result<String, RequestError> {
+        let response = self.client.delete(url)
+            .headers(self.build_headers())
+            .send()
+            .await
+            .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(url).with_cause(&e.to_string()))?;
+        self.handle_text_response(response, url).await
+    }
+
+    pub async fn patch<T: DeserializeOwned>(&self, url: &str, json: &impl Serialize) -> Result<T, RequestError> {
+        let response = self.client.patch(url)
+            .headers(self.build_headers())
+            .json(json)
+            .send()
+            .await
+            .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(url).with_cause(&e.to_string()))?;
+        self.handle_response(response, url).await
+    }
+
+    pub async fn patch_text(&self, url: &str, json: &impl Serialize) -> Result<String, RequestError> {
+        let response = self.client.patch(url)
+            .headers(self.build_headers())
+            .json(json)
+            .send()
+            .await
+            .map_err(|e| RequestError::new(format!("Failed to send request")).with_url(url).with_cause(&e.to_string()))?;
+        self.handle_text_response(response, url).await
+    }
+
+    async fn handle_response<T: DeserializeOwned>(
         &self,
         response: reqwest::Response,
         url: &str,
@@ -152,7 +247,7 @@ impl RequestClient {
             .map_err(|e| RequestError::new(format!("Failed to parse JSON response")).with_url(url).with_cause(&e.to_string()))
     }
 
-    pub(crate) async fn handle_text_response(
+    async fn handle_text_response(
         &self,
         response: reqwest::Response,
         url: &str,

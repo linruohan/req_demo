@@ -2,6 +2,7 @@ use crate::error::RequestError;
 use reqwest::Client as ReqwestClient;
 use reqwest::header::HeaderMap;
 use reqwest::multipart;
+use reqwest::Method;
 use serde::de::DeserializeOwned;
 use serde_json;
 use std::fs;
@@ -12,6 +13,7 @@ use std::time::Duration;
 const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:154.0) Gecko/20100101 Firefox/154.0";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// 创建一个新的 reqwest 客户端实例
 pub fn new_client() -> ReqwestClient {
     ReqwestClient::builder()
         .cookie_store(true)
@@ -25,6 +27,7 @@ pub fn new_client() -> ReqwestClient {
 pub struct RequestClient {
     client: ReqwestClient,
     headers: HeaderMap,
+    cookies: String,
 }
 
 impl Default for RequestClient {
@@ -32,6 +35,7 @@ impl Default for RequestClient {
         RequestClient {
             client: new_client(),
             headers: HeaderMap::new(),
+            cookies: String::new(),
         }
     }
 }
@@ -47,6 +51,17 @@ impl RequestClient {
         }
         self
     }
+
+    /// 添加一个 cookie，格式为 key=value，多次调用会用 "; " 分隔
+    pub fn cookie(mut self, key: &str, value: &str) -> Self {
+        if !self.cookies.is_empty() {
+            self.cookies.push_str("; ");
+        }
+        self.cookies.push_str(key);
+        self.cookies.push('=');
+        self.cookies.push_str(value);
+        self
+    }
 }
 
 impl Client for RequestClient {
@@ -57,12 +72,99 @@ impl Client for RequestClient {
     fn headers(&self) -> &HeaderMap {
         &self.headers
     }
+
+    fn cookies(&self) -> &str {
+        &self.cookies
+    }
 }
 
 pub trait Client {
     fn client(&self) -> &ReqwestClient;
     fn headers(&self) -> &HeaderMap;
+    fn cookies(&self) -> &str;
 
+    /// 统一请求入口：根据 method 字符串判断请求类型，发送请求并解析为 JSON 对象
+    ///
+    /// # 参数
+    /// - `method`: 请求方法字符串（不区分大小写），支持 "GET", "POST", "PUT", "DELETE", "PATCH"
+    /// - `url`: 请求的完整 URL
+    /// - `params`: GET 请求的查询参数，使用 json! 宏构造，无参数传 json!(null)
+    /// - `json`: JSON 请求体，使用 json! 宏构造，无请求体传 json!(null)
+    /// - `data`: 表单数据，使用 json! 宏构造，无表单数据传 json!(null)
+    /// - `file_path`: 上传文件路径，使用 json! 宏构造字符串，不上传文件传 json!(null)
+    async fn request<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        url: &str,
+        params: serde_json::Value,
+        json: serde_json::Value,
+        data: serde_json::Value,
+        file_path: serde_json::Value,
+    ) -> Result<T, RequestError> {
+        let http_method = Self::parse_method(method)?;
+
+        let mut request = self
+            .client()
+            .request(http_method, url)
+            .headers(self.headers().clone());
+
+        // 集成 cookies 到请求头
+        let cookies = self.cookies();
+        if !cookies.is_empty() {
+            request = request.header(reqwest::header::COOKIE, cookies);
+        }
+
+        request = self.apply_query_params(request, params);
+        request = self.apply_request_body(request, json, data, file_path, url).await?;
+
+        let response = request.send().await.map_err(|e| {
+            RequestError::new(format!("Failed to send request"))
+                .url(url)
+                .cause(&e.to_string())
+        })?;
+
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            return Err(RequestError::new(format!(
+                "Request failed with status {}",
+                status
+            ))
+            .status_code(status)
+            .url(url)
+            .cause(&body));
+        }
+
+        let body = response.text().await.map_err(|e| {
+            RequestError::new(format!("Failed to read response body"))
+                .url(url)
+                .cause(&e.to_string())
+        })?;
+
+        serde_json::from_str(&body).map_err(|e| {
+            RequestError::new(format!("Failed to parse JSON response"))
+                .url(url)
+                .cause(&e.to_string())
+                .response_text(&body)
+        })
+    }
+
+    /// 解析 HTTP 方法字符串为 reqwest::Method
+    fn parse_method(method: &str) -> Result<Method, RequestError> {
+        match method.to_uppercase().as_str() {
+            "GET" => Ok(Method::GET),
+            "POST" => Ok(Method::POST),
+            "PUT" => Ok(Method::PUT),
+            "DELETE" => Ok(Method::DELETE),
+            "PATCH" => Ok(Method::PATCH),
+            _ => Err(RequestError::new(format!(
+                "Unsupported HTTP method: {}",
+                method
+            ))),
+        }
+    }
+
+    /// 发送 GET 请求并解析为 JSON 对象
     async fn get<T: DeserializeOwned>(
         &self,
         url: &str,
@@ -71,33 +173,63 @@ pub trait Client {
         data: serde_json::Value,
         file_path: serde_json::Value,
     ) -> Result<T, RequestError> {
-        let mut request = self.client().get(url).headers(self.headers().clone());
-        request = self.apply_query_params(request, params);
-        request = self.apply_request_body(request, json, data, file_path, url).await?;
-
-        let response = request.send().await
-            .map_err(|e| RequestError::new(format!("Failed to send request")).url(url).cause(&e.to_string()))?;
-        Self::handle_response(response, url).await
+        self.request("GET", url, params, json, data, file_path).await
     }
 
-    async fn get_text(
+    /// 发送 POST 请求并解析为 JSON 对象
+    async fn post<T: DeserializeOwned>(
         &self,
         url: &str,
-        params: serde_json::Value,
         json: serde_json::Value,
         data: serde_json::Value,
         file_path: serde_json::Value,
-    ) -> Result<String, RequestError> {
-        let mut request = self.client().get(url).headers(self.headers().clone());
-        request = self.apply_query_params(request, params);
-        request = self.apply_request_body(request, json, data, file_path, url).await?;
-
-        let response = request.send().await
-            .map_err(|e| RequestError::new(format!("Failed to send request")).url(url).cause(&e.to_string()))?;
-        Self::handle_text_response(response, url).await
+    ) -> Result<T, RequestError> {
+        self.request("POST", url, serde_json::Value::Null, json, data, file_path)
+            .await
     }
 
-    fn apply_query_params(&self, mut request: reqwest::RequestBuilder, params: serde_json::Value) -> reqwest::RequestBuilder {
+    /// 发送 PUT 请求并解析为 JSON 对象
+    async fn put<T: DeserializeOwned>(
+        &self,
+        url: &str,
+        json: serde_json::Value,
+        data: serde_json::Value,
+        file_path: serde_json::Value,
+    ) -> Result<T, RequestError> {
+        self.request("PUT", url, serde_json::Value::Null, json, data, file_path)
+            .await
+    }
+
+    /// 发送 DELETE 请求并解析为 JSON 对象
+    async fn delete<T: DeserializeOwned>(
+        &self,
+        url: &str,
+        json: serde_json::Value,
+        data: serde_json::Value,
+        file_path: serde_json::Value,
+    ) -> Result<T, RequestError> {
+        self.request("DELETE", url, serde_json::Value::Null, json, data, file_path)
+            .await
+    }
+
+    /// 发送 PATCH 请求并解析为 JSON 对象
+    async fn patch<T: DeserializeOwned>(
+        &self,
+        url: &str,
+        json: serde_json::Value,
+        data: serde_json::Value,
+        file_path: serde_json::Value,
+    ) -> Result<T, RequestError> {
+        self.request("PATCH", url, serde_json::Value::Null, json, data, file_path)
+            .await
+    }
+
+    /// 应用查询参数到请求
+    fn apply_query_params(
+        &self,
+        mut request: reqwest::RequestBuilder,
+        params: serde_json::Value,
+    ) -> reqwest::RequestBuilder {
         if let serde_json::Value::Object(obj) = params {
             for (key, value) in obj {
                 let val_str = match value {
@@ -110,126 +242,7 @@ pub trait Client {
         request
     }
 
-    async fn post<T: DeserializeOwned>(
-        &self,
-        url: &str,
-        json: serde_json::Value,
-        data: serde_json::Value,
-        file_path: serde_json::Value,
-    ) -> Result<T, RequestError> {
-        let mut request = self.client().post(url).headers(self.headers().clone());
-        request = self.apply_request_body(request, json, data, file_path, url).await?;
-
-        let response = request.send().await
-            .map_err(|e| RequestError::new(format!("Failed to send request")).url(url).cause(&e.to_string()))?;
-        Self::handle_response(response, url).await
-    }
-
-    async fn post_text(
-        &self,
-        url: &str,
-        json: serde_json::Value,
-        data: serde_json::Value,
-        file_path: serde_json::Value,
-    ) -> Result<String, RequestError> {
-        let mut request = self.client().post(url).headers(self.headers().clone());
-        request = self.apply_request_body(request, json, data, file_path, url).await?;
-
-        let response = request.send().await
-            .map_err(|e| RequestError::new(format!("Failed to send request")).url(url).cause(&e.to_string()))?;
-        Self::handle_text_response(response, url).await
-    }
-
-    async fn put<T: DeserializeOwned>(
-        &self,
-        url: &str,
-        json: serde_json::Value,
-        data: serde_json::Value,
-        file_path: serde_json::Value,
-    ) -> Result<T, RequestError> {
-        let mut request = self.client().put(url).headers(self.headers().clone());
-        request = self.apply_request_body(request, json, data, file_path, url).await?;
-
-        let response = request.send().await
-            .map_err(|e| RequestError::new(format!("Failed to send request")).url(url).cause(&e.to_string()))?;
-        Self::handle_response(response, url).await
-    }
-
-    async fn put_text(
-        &self,
-        url: &str,
-        json: serde_json::Value,
-        data: serde_json::Value,
-        file_path: serde_json::Value,
-    ) -> Result<String, RequestError> {
-        let mut request = self.client().put(url).headers(self.headers().clone());
-        request = self.apply_request_body(request, json, data, file_path, url).await?;
-
-        let response = request.send().await
-            .map_err(|e| RequestError::new(format!("Failed to send request")).url(url).cause(&e.to_string()))?;
-        Self::handle_text_response(response, url).await
-    }
-
-    async fn delete<T: DeserializeOwned>(
-        &self,
-        url: &str,
-        json: serde_json::Value,
-        data: serde_json::Value,
-        file_path: serde_json::Value,
-    ) -> Result<T, RequestError> {
-        let mut request = self.client().delete(url).headers(self.headers().clone());
-        request = self.apply_request_body(request, json, data, file_path, url).await?;
-
-        let response = request.send().await
-            .map_err(|e| RequestError::new(format!("Failed to send request")).url(url).cause(&e.to_string()))?;
-        Self::handle_response(response, url).await
-    }
-
-    async fn delete_text(
-        &self,
-        url: &str,
-        json: serde_json::Value,
-        data: serde_json::Value,
-        file_path: serde_json::Value,
-    ) -> Result<String, RequestError> {
-        let mut request = self.client().delete(url).headers(self.headers().clone());
-        request = self.apply_request_body(request, json, data, file_path, url).await?;
-
-        let response = request.send().await
-            .map_err(|e| RequestError::new(format!("Failed to send request")).url(url).cause(&e.to_string()))?;
-        Self::handle_text_response(response, url).await
-    }
-
-    async fn patch<T: DeserializeOwned>(
-        &self,
-        url: &str,
-        json: serde_json::Value,
-        data: serde_json::Value,
-        file_path: serde_json::Value,
-    ) -> Result<T, RequestError> {
-        let mut request = self.client().patch(url).headers(self.headers().clone());
-        request = self.apply_request_body(request, json, data, file_path, url).await?;
-
-        let response = request.send().await
-            .map_err(|e| RequestError::new(format!("Failed to send request")).url(url).cause(&e.to_string()))?;
-        Self::handle_response(response, url).await
-    }
-
-    async fn patch_text(
-        &self,
-        url: &str,
-        json: serde_json::Value,
-        data: serde_json::Value,
-        file_path: serde_json::Value,
-    ) -> Result<String, RequestError> {
-        let mut request = self.client().patch(url).headers(self.headers().clone());
-        request = self.apply_request_body(request, json, data, file_path, url).await?;
-
-        let response = request.send().await
-            .map_err(|e| RequestError::new(format!("Failed to send request")).url(url).cause(&e.to_string()))?;
-        Self::handle_text_response(response, url).await
-    }
-
+    /// 应用请求体（JSON / 表单 / 文件上传）
     async fn apply_request_body(
         &self,
         mut request: reqwest::RequestBuilder,
@@ -251,63 +264,18 @@ pub trait Client {
             }
             request = request.form(&form_data);
         } else if let serde_json::Value::String(path) = file_path {
-            let file_name = Path::new(&path).file_name().unwrap_or_default().to_string_lossy().to_string();
+            let file_name = Path::new(&path)
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
             let file_content = fs::read(&path).map_err(|e| {
-                RequestError::new(format!("Failed to read file: {}", e))
-                    .url(url)
+                RequestError::new(format!("Failed to read file: {}", e)).url(url)
             })?;
             let file_part = multipart::Part::bytes(file_content).file_name(file_name);
             let form = multipart::Form::new().part("file", file_part);
             request = request.multipart(form);
         }
         Ok(request)
-    }
-
-    async fn handle_response<T: DeserializeOwned>(
-        response: reqwest::Response,
-        url: &str,
-    ) -> Result<T, RequestError> {
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            return Err(
-                RequestError::new(format!("Request failed with status {}", status))
-                    .status_code(status)
-                    .url(url)
-                    .cause(&body),
-            );
-        }
-
-        let body = response.text().await.map_err(|e| {
-            RequestError::new(format!("Failed to read response body")).url(url).cause(&e.to_string())
-        })?;
-
-        serde_json::from_str(&body).map_err(|e| {
-            RequestError::new(format!("Failed to parse JSON response"))
-                .url(url)
-                .cause(&e.to_string())
-                .response_text(&body)
-        })
-    }
-
-    async fn handle_text_response(
-        response: reqwest::Response,
-        url: &str,
-    ) -> Result<String, RequestError> {
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            return Err(
-                RequestError::new(format!("Request failed with status {}", status))
-                    .status_code(status)
-                    .url(url)
-                    .cause(&body),
-            );
-        }
-
-        response
-            .text()
-            .await
-            .map_err(|e| RequestError::new(format!("Failed to parse response")).url(url).cause(&e.to_string()))
     }
 }

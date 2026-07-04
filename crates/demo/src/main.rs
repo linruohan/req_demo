@@ -16,6 +16,7 @@ async fn main() {
     example_post_with_json(&client).await;
     example_post_with_form(&client).await;
     example_dynamic_headers().await;
+    example_with_cookies().await;
     example_demo_task().await;
     example_error_handling(&client).await;
 

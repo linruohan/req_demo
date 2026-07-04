@@ -40,10 +40,10 @@ pub async fn example_post_with_form(client: &RequestClient) {
         "name": "张三",
         "email": "zhangsan@example.com",
     });
-    match client.post_text("https://httpbin.org/post", json!(null), form_data, json!(null)).await {
+    match client.post::<Value>("https://httpbin.org/post", json!(null), form_data, json!(null)).await {
         Ok(response) => {
             println!("✅ 成功！响应内容:");
-            println!("{}", response);
+            println!("{}", serde_json::to_string_pretty(&response).unwrap());
         }
         Err(e) => println!("❌ 失败:\n{}", e),
     }
@@ -53,10 +53,25 @@ pub async fn example_post_with_form(client: &RequestClient) {
 pub async fn example_dynamic_headers() {
     println!("📡 示例4: 请求时动态修改 headers");
     let client_with_header = RequestClient::default().header("X-Custom-Header", "test-value");
-    match client_with_header.get_text("https://httpbin.org/headers", json!(null), json!(null), json!(null), json!(null)).await {
+    match client_with_header.get::<Value>("https://httpbin.org/headers", json!(null), json!(null), json!(null), json!(null)).await {
         Ok(response) => {
             println!("✅ 成功！响应内容:");
-            println!("{}", response);
+            println!("{}", serde_json::to_string_pretty(&response).unwrap());
+        }
+        Err(e) => println!("❌ 失败:\n{}", e),
+    }
+    println!();
+}
+
+pub async fn example_with_cookies() {
+    println!("📡 示例5: 请求时携带 cookies");
+    let client_with_cookie = RequestClient::default()
+        .cookie("session_id", "abc123")
+        .cookie("token", "xyz789");
+    match client_with_cookie.get::<Value>("https://httpbin.org/cookies", json!(null), json!(null), json!(null), json!(null)).await {
+        Ok(response) => {
+            println!("✅ 成功！服务端收到的 cookies:");
+            println!("{}", serde_json::to_string_pretty(&response).unwrap());
         }
         Err(e) => println!("❌ 失败:\n{}", e),
     }
@@ -64,7 +79,7 @@ pub async fn example_dynamic_headers() {
 }
 
 pub async fn example_demo_task() {
-    println!("📡 示例5: 使用 DemoTask（实现 Client trait）");
+    println!("📡 示例6: 使用 DemoTask（实现 Client trait）");
     let demo_task = DemoTask::new();
 
     match demo_task.get_todo(1).await {
@@ -87,7 +102,7 @@ pub async fn example_demo_task() {
 }
 
 pub async fn example_error_handling(client: &RequestClient) {
-    println!("📡 示例6: 演示错误信息（请求不存在的资源）");
+    println!("📡 示例7: 演示错误信息（请求不存在的资源）");
     match client.get::<Todo>("https://jsonplaceholder.typicode.com/todos/99999", json!(null), json!(null), json!(null), json!(null)).await {
         Ok(_) => println!("✅ 请求成功（预期会失败）"),
         Err(e) => {
